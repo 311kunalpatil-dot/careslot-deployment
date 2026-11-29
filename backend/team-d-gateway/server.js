@@ -96,6 +96,28 @@ store.counters.emergency = Number(store.counters.emergency) || 0;
 store.counters.appointment = Number(store.counters.appointment) || 0;
 store.counters.patient = Number(store.counters.patient) || 0;
 store.counters.doctor = Number(store.counters.doctor) || 3;
+store.audit = Array.isArray(store.audit) ? store.audit : [];
+store.schedules = store.schedules && typeof store.schedules === 'object' ? store.schedules : {};
+
+function recordAudit(c, action, entity, entityId, beforeJson = null, afterJson = null) {
+  if (teamC.enabled()) return;
+  const actor = c && c.user
+    ? (c.user.patient_code || c.user.provider_id || c.user.email || c.user.user_id)
+    : 'system';
+  store.audit.unshift({
+    audit_id: uid(),
+    actor,
+    action,
+    entity,
+    entity_id: String(entityId || ''),
+    before_json: beforeJson,
+    after_json: afterJson,
+    correlation_id: (c && c.cid) || uid(),
+    source_service: 'team-d',
+    created_at: nowISO()
+  });
+  if (store.audit.length > 500) store.audit.length = 500;
+}
 
 function save() {
   try {
@@ -663,6 +685,7 @@ route('POST', '/providers', ['ADMIN'], async (c) => {
     ...hashPw(pw)
   });
 
+  recordAudit(c, 'PROVIDER_CREATED', 'provider', provider_id, null, { name, service, status: 'ACTIVE', daily_token_limit: limit });
   save();
   broadcast('provider.updated', { provider_id });
   c.status = 201;
@@ -672,6 +695,7 @@ route('POST', '/providers', ['ADMIN'], async (c) => {
 route('PATCH', '/providers/:id', ['ADMIN'], async (c) => {
   const p = store.providers.find((x) => x.provider_id === c.params.id);
   if (!p) throw httpErr(404, 'NOT_FOUND', 'Doctor not found.');
+  const before = { status: p.status, daily_token_limit: p.daily_token_limit };
   if (teamC.enabled()) {
     const patch = {};
     if (c.body.status && ['ACTIVE', 'ON_LEAVE'].includes(c.body.status)) patch.status = c.body.status === 'ACTIVE' ? 'ACTIVE' : 'INACTIVE';
@@ -684,6 +708,7 @@ route('PATCH', '/providers/:id', ['ADMIN'], async (c) => {
   if (c.body.daily_token_limit) {
     p.daily_token_limit = Math.max(5, Math.min(200, Number(c.body.daily_token_limit)));
   }
+  recordAudit(c, 'PROVIDER_UPDATED', 'provider', p.provider_id, before, { status: p.status, daily_token_limit: p.daily_token_limit });
   save();
   broadcast('provider.updated', { provider_id: p.provider_id });
   return p;
@@ -702,8 +727,10 @@ route('POST', '/providers/:id/token-limit', ['ADMIN', 'PROVIDER'], async (c) => 
     throw httpErr(400, 'VALIDATION_ERROR', 'Daily token limit must be between 5 and 300.');
   }
 
+  const prevLimit = p.daily_token_limit;
   if (teamC.enabled()) await teamC.patchProvider(p.provider_id, { daily_token_limit: limit }, { actor: c.user.user_id, correlationId: c.cid });
   p.daily_token_limit = limit;
+  recordAudit(c, 'TOKEN_LIMIT_UPDATED', 'provider', p.provider_id, { daily_token_limit: prevLimit }, { daily_token_limit: limit });
   save();
   broadcast('provider.updated', { provider_id: p.provider_id, daily_token_limit: limit });
   addAlert('info', `${p.name} daily token capacity set to ${limit} tokens.`);
@@ -759,6 +786,7 @@ route('GET', '/calendars', [], async (c) => {
   const limit = p.daily_token_limit || CFG.defaultDailyTokens;
 
   const datesData = [];
+  const docSched = store.schedules[p.provider_id] || {};
   for (let i = 0; i < days; i++) {
     const cur = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
     const dStr = `${cur.getFullYear()}-${pad(cur.getMonth() + 1)}-${pad(cur.getDate())}`;
@@ -766,13 +794,14 @@ route('GET', '/calendars', [], async (c) => {
     const booked = dayAppts.length;
     const remaining = Math.max(0, limit - booked);
     const userAppt = c.user ? dayAppts.find((a) => a.user_id === c.user.user_id) : null;
+    const isDayOff = docSched[dStr] && docSched[dStr].closed === true;
 
     datesData.push({
       date: dStr,
       daily_token_limit: limit,
       booked_tokens: booked,
       remaining_tokens: remaining,
-      status: p.status !== 'ACTIVE' ? 'UNAVAILABLE' : (userAppt ? 'MINE' : (remaining <= 0 ? 'FULL' : 'AVAILABLE')),
+      status: (p.status !== 'ACTIVE' || isDayOff) ? 'UNAVAILABLE' : (userAppt ? 'MINE' : (remaining <= 0 ? 'FULL' : 'AVAILABLE')),
       user_token: userAppt ? userAppt.token_number : null
     });
   }
@@ -806,6 +835,9 @@ route('POST', '/appointments', ['PATIENT'], async (c) => {
   const p = store.providers.find((x) => x.provider_id === providerId);
   if (!p) throw httpErr(404, 'NOT_FOUND', 'Doctor not found.');
   if (p.status !== 'ACTIVE') throw httpErr(409, 'PROVIDER_UNAVAILABLE', 'Doctor is currently on leave.');
+  if (store.schedules[providerId]?.[dateStr]?.closed) {
+    throw httpErr(409, 'PROVIDER_UNAVAILABLE', `Doctor is marked off on ${dateStr}.`);
+  }
 
   const existingToday = store.appointments.find((a) =>
     a.user_id === c.user.user_id &&
@@ -866,6 +898,7 @@ route('POST', '/appointments', ['PATIENT'], async (c) => {
 
   store.appointments.push(appt);
   store.calendarVersion++;
+  recordAudit(c, 'APPOINTMENT_CREATED', 'appointment', appt.appointment_id, null, { state: appt.state, token_number: appt.token_number, provider_id: appt.provider_id, date: appt.date });
   save();
 
   notify(c.user.user_id, `✅ Booked Token #${nextTokenNum} for ${p.name} on ${dateStr}. Ref: ${appt.reference}`);
@@ -894,7 +927,9 @@ route('POST', '/appointments/:id/cancel', ['PATIENT', 'ADMIN'], async (c) => {
   if (['COMPLETED', 'CANCELLED'].includes(a.state)) throw httpErr(409, 'ILLEGAL_STATE', 'Appointment cannot be cancelled.');
 
   await tcCancel(a, c);
+  const prevState = a.state;
   a.state = 'CANCELLED';
+  recordAudit(c, 'APPOINTMENT_CANCELLED', 'appointment', a.appointment_id, { state: prevState, token_number: a.token_number }, { state: 'CANCELLED', token_number: a.token_number });
   save();
   notify(a.user_id, `Appointment ${a.reference} (Token #${a.token_number}) has been cancelled.`);
   broadcast('appointment.cancelled', { provider_id: a.provider_id, appointment_id: a.appointment_id });
@@ -970,6 +1005,7 @@ route('POST', '/emergency', ['PATIENT', 'ADMIN'], async (c) => {
   };
 
   store.appointments.unshift(emAppt);
+  recordAudit(c, 'EMERGENCY_CREATED', 'appointment', emAppt.appointment_id, null, { state: emAppt.state, reference: emAppt.reference, priority: 'EMERGENCY', provider_id: p.provider_id });
   save();
 
   notify(patient.user_id, `🚨 Emergency registered with ${p.name}. Ref: ${emAppt.reference}. Assigned FIRST PRIORITY.`);
@@ -1022,8 +1058,10 @@ route('POST', '/tokens/call-next', ['ADMIN', 'PROVIDER'], async (c) => {
   }
 
   const nextAppt = queue[0];
+  const prevCallState = nextAppt.state;
   await tcTransition(nextAppt, 'CALLED', c);
   nextAppt.state = 'CALLED';
+  recordAudit(c, 'TOKEN_CALLED', 'appointment', nextAppt.appointment_id, { state: prevCallState, token_number: nextAppt.token_number }, { state: 'CALLED', token_number: nextAppt.token_number });
   p.current_token = nextAppt.token_number;
   p.current_appointment_id = nextAppt.appointment_id;
 
@@ -1063,8 +1101,10 @@ route('POST', '/tokens/mark-present', ['ADMIN', 'PROVIDER'], async (c) => {
 
   const appt = store.appointments.find((a) => a.appointment_id === p.current_appointment_id);
   if (appt) {
+    const prevState = appt.state;
     await tcTransition(appt, 'IN_CONSULTATION', c);
     appt.state = 'IN_CONSULTATION';
+    recordAudit(c, 'PATIENT_MARKED_PRESENT', 'appointment', appt.appointment_id, { state: prevState, token_number: appt.token_number }, { state: 'IN_CONSULTATION', token_number: appt.token_number });
   }
 
   // Consultancy begins: Timer is stopped/dismissed (Req 2)
@@ -1097,10 +1137,12 @@ route('POST', '/tokens/terminate', ['ADMIN', 'PROVIDER'], async (c) => {
 
   const completedTokenNum = appt ? appt.token_number : p.current_token;
   if (appt) {
+    const prevState = appt.state;
     if (appt.state === 'CALLED') await tcTransition(appt, 'IN_CONSULTATION', c);   // Team C needs the consultation step first
     await tcTransition(appt, 'COMPLETED', c);
     appt.state = 'COMPLETED';
     appt.completed_at = nowISO();
+    recordAudit(c, 'TOKEN_TERMINATED', 'appointment', appt.appointment_id, { state: prevState, token_number: appt.token_number }, { state: 'COMPLETED', token_number: appt.token_number });
     notify(appt.user_id, `✅ Consultation completed. Token #${appt.token_number} terminated.`);
   }
 
@@ -1136,9 +1178,11 @@ route('POST', '/tokens/reschedule-absent', ['ADMIN'], async (c) => {
   if (tcR && tcR.token_number) newNum = tcR.token_number;
   if (tcR && tcR.start) appt.start = tcR.start;
 
+  const prevState = appt.state;
   appt.history.push({ from_token: oldNum, to_token: newNum, reason: 'ABSENT_DURING_2MIN_BUFFER', at: nowISO() });
   appt.token_number = newNum;
   appt.state = 'RESCHEDULED';
+  recordAudit(c, 'TOKEN_RESCHEDULED_ABSENT', 'appointment', appt.appointment_id, { state: prevState, token_number: oldNum }, { state: 'RESCHEDULED', token_number: newNum });
 
   p.current_token = null;
   p.current_appointment_id = null;
@@ -1161,9 +1205,11 @@ route('POST', '/tokens/waitlist-absent', ['ADMIN'], async (c) => {
   const appt = store.appointments.find((a) => a.appointment_id === p.current_appointment_id);
   if (!appt) throw httpErr(400, 'NO_ACTIVE_TOKEN', 'No active token to waitlist.');
 
+  const prevState = appt.state;
   await tcTransition(appt, 'WAITLISTED', c);
   appt.state = 'WAITLISTED';
   appt.history.push({ token: appt.token_number, action: 'WAITLISTED_DUE_TO_ABSENCE', at: nowISO() });
+  recordAudit(c, 'TOKEN_WAITLISTED_ABSENT', 'appointment', appt.appointment_id, { state: prevState, token_number: appt.token_number }, { state: 'WAITLISTED', token_number: appt.token_number });
 
   const oldToken = p.current_token;
   p.current_token = null;
@@ -1215,6 +1261,7 @@ route('POST', '/dev/reset-data', ['ADMIN'], async (c) => {
   });
 
   store.calendarVersion++;
+  recordAudit(c, 'DEV_RESET_DATA', 'system', 'all', null, { reset: true });
   save();
 
   addAlert('info', 'All queue and appointment data has been reset to fresh state.');
@@ -1456,21 +1503,52 @@ route('GET', '/reports/utilization', ['ADMIN', 'PROVIDER'], async (c) => {
   };
 });
 
-/* ---- Audit trail (Admin) - stored in Team C ---- */
+/* ---- Audit trail (Admin) - Team C when configured, local store.audit fallback otherwise ---- */
 route('GET', '/audit', ['ADMIN'], async (c) => {
-  if (!teamC.enabled()) throw httpErr(503, 'TEAM_C_UNAVAILABLE', 'The audit trail is stored in Team C, which is not configured.');
-  const qs = new URLSearchParams({ order: 'desc', limit: String(Math.min(500, Number(c.query.limit) || 100)) });
-  if (c.query.entity_id) qs.set('entity_id', String(c.query.entity_id).trim());
-  if (c.query.correlation_id) qs.set('correlation_id', String(c.query.correlation_id).trim());
-  return teamC.audit(qs.toString(), tcMeta(c));
+  const limit = Math.min(500, Number(c.query.limit) || 100);
+  if (teamC.enabled()) {
+    const qs = new URLSearchParams({ order: 'desc', limit: String(limit) });
+    if (c.query.entity_id) qs.set('entity_id', String(c.query.entity_id).trim());
+    if (c.query.correlation_id) qs.set('correlation_id', String(c.query.correlation_id).trim());
+    return teamC.audit(qs.toString(), tcMeta(c));
+  }
+  const ent = String(c.query.entity_id || '').trim().toLowerCase();
+  const cor = String(c.query.correlation_id || '').trim().toLowerCase();
+  return store.audit
+    .filter((r) => (!ent || String(r.entity_id || '').toLowerCase().includes(ent))
+      && (!cor || String(r.correlation_id || '').toLowerCase().includes(cor)))
+    .slice(0, limit);
 });
 
-/* ---- Doctor working hours / day off (Admin) - stored in Team C ---- */
+/* ---- Doctor working hours / day off (Admin) - Team C when configured, local store.schedules fallback otherwise ---- */
 route('PUT', '/providers/:id/schedule', ['ADMIN'], async (c) => {
-  if (!teamC.enabled()) throw httpErr(503, 'TEAM_C_UNAVAILABLE', 'Working hours are stored in Team C, which is not configured.');
   const p = store.providers.find((x) => x.provider_id === c.params.id);
   if (!p) throw httpErr(404, 'NOT_FOUND', 'Doctor not found.');
-  const out = await teamC.setSchedule(p.provider_id, c.body, tcMeta(c));
+  let out;
+  if (teamC.enabled()) {
+    out = await teamC.setSchedule(p.provider_id, c.body, tcMeta(c));
+  } else {
+    const dateStr = String(c.body.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) throw httpErr(400, 'VALIDATION_ERROR', 'date must be YYYY-MM-DD.');
+    const docSched = (store.schedules[p.provider_id] = store.schedules[p.provider_id] || {});
+    const before = docSched[dateStr] || null;
+    if (c.body.reset) {
+      delete docSched[dateStr];
+      out = { provider_id: p.provider_id, date: dateStr, reset: true };
+    } else if (c.body.closed) {
+      const hasActive = store.appointments.some((a) => a.provider_id === p.provider_id && a.date === dateStr && ['CONFIRMED', 'RESCHEDULED', 'CALLED', 'IN_CONSULTATION'].includes(a.state));
+      if (hasActive) throw httpErr(409, 'ACTIVE_APPOINTMENTS', `Cannot mark ${dateStr} off while active appointments exist.`);
+      docSched[dateStr] = { closed: true };
+      out = { provider_id: p.provider_id, date: dateStr, closed: true };
+    } else {
+      const start = String(c.body.start || '').trim();
+      const end = String(c.body.end || '').trim();
+      if (!start || !end || end <= start) throw httpErr(400, 'VALIDATION_ERROR', 'Valid start and end times required (end must be after start).');
+      docSched[dateStr] = { start, end };
+      out = { provider_id: p.provider_id, date: dateStr, start, end };
+    }
+    recordAudit(c, 'SCHEDULE_UPDATED', 'provider', p.provider_id, before, out);
+  }
   store.calendarVersion++;
   save();
   broadcast('provider.updated', { provider_id: p.provider_id });
