@@ -1493,7 +1493,8 @@ function corsHeaders(req) {
     return {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Correlation-ID'
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Correlation-ID, Idempotency-Key',
+      'Access-Control-Max-Age': '86400'
     };
   }
   const allowList = ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);
@@ -1501,7 +1502,8 @@ function corsHeaders(req) {
   return {
     ...(matched ? { 'Access-Control-Allow-Origin': matched, 'Vary': 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Correlation-ID'
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Correlation-ID, Idempotency-Key',
+    'Access-Control-Max-Age': '86400'
   };
 }
 const STREAM = Symbol('stream');

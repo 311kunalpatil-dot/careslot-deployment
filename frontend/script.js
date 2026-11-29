@@ -764,6 +764,7 @@ async function viewBook() {
         return;
       }
 
+      const prevBtnText = btn.textContent;
       btn.disabled = true;
       btn.textContent = 'Allocating Token...';
 
@@ -786,6 +787,7 @@ async function viewBook() {
         err.textContent = ex.message;
       } finally {
         btn.disabled = false;
+        btn.textContent = prevBtnText;
       }
     });
 
