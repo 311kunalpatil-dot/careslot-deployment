@@ -1,8 +1,13 @@
 /**
  * Runtime API base URL configuration for CareSlot Frontend.
  *
- * - Leave '' (empty string) when served directly by Team D Gateway (localhost:3000 or Render).
- * - Set to your deployed Render Team D URL when hosting frontend/ standalone on Vercel,
- *   for example: 'https://careslot-team-d.onrender.com'
+ * - On localhost / 127.0.0.1: uses '' (relative paths) so local start-all.bat + MySQL work as expected.
+ * - On Vercel (or other hosted domains): points to the live Render backend.
  */
-window.CARESLOT_API_BASE = window.CARESLOT_API_BASE || '';
+(function () {
+  var host = window.location.hostname;
+  var isLocal = host === 'localhost' || host === '127.0.0.1';
+  if (!window.CARESLOT_API_BASE) {
+    window.CARESLOT_API_BASE = isLocal ? '' : 'https://careslot-deployment.onrender.com';
+  }
+})();
