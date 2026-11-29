@@ -34,7 +34,10 @@ const CFG = {
   db: {
     host: env('DB_HOST', '127.0.0.1'), port: Number(env('DB_PORT', '3306')),
     user: env('DB_USER', 'root'), password: env('DB_PASSWORD', ''),
-    database: env('DB_NAME', 'HospitalAppointmentDB')
+    database: env('DB_NAME', 'HospitalAppointmentDB'),
+    ...(env('DB_SSL', 'false').toLowerCase() === 'true'
+      ? { ssl: { rejectUnauthorized: env('DB_SSL_REJECT_UNAUTHORIZED', 'true').toLowerCase() !== 'false' } }
+      : {})
   }
 };
 if (!CFG.key) { console.error('SERVICE_KEY is not set. Copy .env.example to .env and set it.'); process.exit(1); }

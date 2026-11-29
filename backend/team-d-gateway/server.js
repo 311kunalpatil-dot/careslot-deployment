@@ -1486,6 +1486,24 @@ route('GET', '/notifications', [], async (c) => {
 
 /* ---- SSE Stream ---- */
 const SEC = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' };
+const ALLOWED_ORIGINS = env('ALLOWED_ORIGINS', '*');
+function corsHeaders(req) {
+  const origin = req.headers.origin;
+  if (ALLOWED_ORIGINS === '*') {
+    return {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Correlation-ID'
+    };
+  }
+  const allowList = ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);
+  const matched = origin && allowList.includes(origin) ? origin : allowList[0];
+  return {
+    ...(matched ? { 'Access-Control-Allow-Origin': matched, 'Vary': 'Origin' } : {}),
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Correlation-ID'
+  };
+}
 const STREAM = Symbol('stream');
 
 route('GET', '/stream', [], async (c) => {
@@ -1493,6 +1511,7 @@ route('GET', '/stream', [], async (c) => {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache, no-transform',
     'Connection': 'keep-alive',
+    ...corsHeaders(c.req),
     ...SEC
   });
   if (c.res.flushHeaders) c.res.flushHeaders();
@@ -1532,11 +1551,17 @@ setInterval(() => { const now = Date.now(); for (const [k, b] of rateBuckets) if
 
 async function handleApi(req, res, url) {
   const cid = req.headers['x-correlation-id'] || uid();
+  const cors = corsHeaders(req);
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, { ...cors, ...SEC });
+    return res.end();
+  }
   const send = (status, payload) => {
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       'X-Correlation-ID': cid,
       'Cache-Control': 'no-store',
+      ...cors,
       ...SEC
     });
     res.end(JSON.stringify(payload));

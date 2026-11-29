@@ -54,11 +54,13 @@ function showError(el, e, retry) {
 }
 
 /* =========================== 2. API CLIENT =========================== */
+const API_BASE = String(window.CARESLOT_API_BASE || '').trim().replace(/\/$/, '');
+
 async function api(method, path, body, headers = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 15000);
   try {
-    const res = await fetch(path, {
+    const res = await fetch(API_BASE + path, {
       method,
       signal: ctl.signal,
       headers: {
@@ -106,7 +108,7 @@ function disconnectStream() {
 function connectStream() {
   disconnectStream();
   if (!state.token) return;
-  const es = new EventSource('/api/v1/ui/stream?token=' + encodeURIComponent(state.token));
+  const es = new EventSource(API_BASE + '/api/v1/ui/stream?token=' + encodeURIComponent(state.token));
   state.es = es;
 
   es.onopen = () => {

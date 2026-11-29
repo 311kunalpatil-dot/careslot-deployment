@@ -1,0 +1,98 @@
+services:
+  # 1. Team C — DBMS & Transaction Manager (Node.js + MySQL)
+  - type: web
+    name: careslot-team-c
+    runtime: node
+    plan: free
+    rootDir: backend/team-c-database-service
+    buildCommand: npm install
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "4000"
+      - key: SERVICE_KEY
+        generateValue: true
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_NAME
+        value: HospitalAppointmentDB
+      - key: DB_SSL
+        value: "true"
+      - key: DB_SSL_REJECT_UNAUTHORIZED
+        value: "false"
+      - key: ALLOW_DEV_RESET
+        value: "false"
+      - key: RATE_LIMIT_PER_MIN
+        value: "3000"
+
+  # 2. Team A — OS Scheduling Engine (Java 17 via Docker)
+  - type: web
+    name: careslot-team-a
+    runtime: docker
+    plan: free
+    rootDir: backend/team-a-scheduler
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "4001"
+      - key: SERVICE_KEY
+        generateValue: true
+      - key: POLICY
+        value: PRIORITY
+      - key: TEAM_C_URL
+        sync: false
+      - key: TEAM_C_KEY
+        sync: false
+
+  # 3. Team B — Availability Search Engine (Java 17 + Maven via Docker)
+  - type: web
+    name: careslot-team-b
+    runtime: docker
+    plan: free
+    rootDir: backend/team-b-availability
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "4002"
+      - key: SERVICE_KEY
+        generateValue: true
+      - key: TEAM_C_URL
+        sync: false
+      - key: TEAM_C_KEY
+        sync: false
+
+  # 4. Team D — BFF Gateway & Fallback Portal (Node.js)
+  - type: web
+    name: careslot-team-d
+    runtime: node
+    plan: free
+    rootDir: backend/team-d-gateway
+    buildCommand: npm install --omit=dev || true
+    startCommand: node server.js
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PORT
+        value: "3000"
+      - key: TEAM_A_URL
+        sync: false
+      - key: TEAM_A_KEY
+        sync: false
+      - key: TEAM_B_URL
+        sync: false
+      - key: TEAM_B_KEY
+        sync: false
+      - key: TEAM_C_URL
+        sync: false
+      - key: TEAM_C_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: "*"
